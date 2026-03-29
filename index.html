@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Autodiff Explorer — Forward vs Reverse</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700;800&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet"/>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #fff; }
+</style>
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useCallback, useMemo } = React;
+
+const BLUE = { bg: "#E6F1FB", border: "#185FA5", text: "#0C447C", accent: "#378ADD" };
+const CORAL = { bg: "#FAECE7", border: "#D85A30", text: "#712B13", accent: "#D85A30" };
+const TEAL = { bg: "#E1F5EE", border: "#0F6E56", text: "#085041", accent: "#1D9E75" };
+
+function buildEdges(n, m) {
+  const nH = Math.max(2, Math.min(Math.ceil((n + m) / 3), 8));
+  const xToH = [], hToR = [];
+  for (let xi = 0; xi < n; xi++) {
+    const h1 = xi % nH; xToH.push([xi, h1]);
+    const h2 = (xi + 1) % nH; if (h2 !== h1) xToH.push([xi, h2]);
+  }
+  for (let hi = 0; hi < nH; hi++)
+    for (let ri = 0; ri < m; ri++)
+      if (ri % nH === hi || (ri + 1) % nH === hi) hToR.push([hi, ri]);
+  return { nH, xToH, hToR };
+}
+
+function getForwardReach(xIdx, edges) {
+  const reachedH = new Set(), reachedR = new Set();
+  edges.xToH.forEach(([x, h]) => { if (x === xIdx) reachedH.add(h); });
+  edges.hToR.forEach(([h, r]) => { if (reachedH.has(h)) reachedR.add(r); });
+  return { reachedH, reachedR };
+}
+function getReverseReach(rIdx, edges) {
+  const reachedH = new Set(), reachedX = new Set();
+  edges.hToR.forEach(([h, r]) => { if (r === rIdx) reachedH.add(h); });
+  edges.xToH.forEach(([x, h]) => { if (reachedH.has(h)) reachedX.add(x); });
+  return { reachedH, reachedX };
+}
+
+const mono = "'JetBrains Mono', 'Fira Code', 'SF Mono', monospace";
+const heading = "'Space Grotesk', 'Manrope', system-ui, sans-serif";
+const body = "'DM Sans', 'Pretendard', system-ui, sans-serif";
+
+function CompGraph({ mode, selectedIdx, n, m, edges }) {
+  const maxN = Math.max(n, m, edges.nH);
+  const nodeH = Math.max(10, Math.min(22, Math.floor(220 / maxN)));
+  const nodeW = Math.max(20, Math.min(44, nodeH * 2));
+  const gap = Math.max(1, Math.min(5, Math.floor(50 / maxN)));
+  const rx = Math.min(5, nodeH / 2);
+  const colX = [24, 148, 272];
+  const svgW = 340;
+  const layerH = (c) => c * (nodeH + gap) - gap;
+  const maxLH = Math.max(layerH(n), layerH(m), layerH(edges.nH));
+  const yOff = (c) => Math.max(14, (maxLH - layerH(c)) / 2 + 14);
+  const xPos = Array.from({ length: n }, (_, i) => ({ x: colX[0], y: yOff(n) + i * (nodeH + gap) }));
+  const hPos = Array.from({ length: edges.nH }, (_, i) => ({ x: colX[1], y: yOff(edges.nH) + i * (nodeH + gap) }));
+  const rPos = Array.from({ length: m }, (_, i) => ({ x: colX[2], y: yOff(m) + i * (nodeH + gap) }));
+  const svgH = maxLH + 42;
+
+  let activeXH = new Set(), activeHR = new Set();
+  let hlX = new Set(), hlH = new Set(), hlR = new Set();
+  if (mode === "forward") {
+    const { reachedH, reachedR } = getForwardReach(selectedIdx, edges);
+    hlX.add(selectedIdx); hlH = reachedH; hlR = reachedR;
+    edges.xToH.forEach(([x, h], i) => { if (x === selectedIdx) activeXH.add(i); });
+    edges.hToR.forEach(([h, r], i) => { if (reachedH.has(h)) activeHR.add(i); });
+  } else {
+    const { reachedH, reachedX } = getReverseReach(selectedIdx, edges);
+    hlR.add(selectedIdx); hlH = reachedH; hlX = reachedX;
+    edges.hToR.forEach(([h, r], i) => { if (r === selectedIdx) activeHR.add(i); });
+    edges.xToH.forEach(([x, h], i) => { if (reachedH.has(h) && reachedX.has(x)) activeXH.add(i); });
+  }
+  const ec = mode === "forward" ? BLUE.accent : CORAL.accent;
+  const showLbl = maxN <= 15;
+  const fSz = Math.min(9, nodeH - 3);
+
+  return (
+    <svg width="100%" viewBox={`0 0 ${svgW} ${svgH}`} style={{ display: "block" }}>
+      <defs>
+        <marker id={`ga-${mode}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="4" markerHeight="4" orient="auto-start-reverse">
+          <path d="M2 1L8 5L2 9" fill="none" stroke={ec} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+        </marker>
+      </defs>
+      {edges.xToH.map(([xi, hi], idx) => {
+        const act = activeXH.has(idx);
+        const x1 = xPos[xi].x + nodeW, y1 = xPos[xi].y + nodeH / 2;
+        const x2 = hPos[hi].x, y2 = hPos[hi].y + nodeH / 2;
+        if (act) {
+          const [sx, sy, ex, ey] = mode === "forward" ? [x1,y1,x2,y2] : [x2,y2,x1,y1];
+          return <line key={`xh${idx}`} x1={sx} y1={sy} x2={ex} y2={ey} stroke={ec} strokeWidth={1.5} markerEnd={`url(#ga-${mode})`} opacity={.7}/>;
+        }
+        return <line key={`xh${idx}`} x1={x1} y1={y1} x2={x2} y2={y2} stroke="#D3D1C7" strokeWidth={.3}/>;
+      })}
+      {edges.hToR.map(([hi, ri], idx) => {
+        const act = activeHR.has(idx);
+        const x1 = hPos[hi].x + nodeW, y1 = hPos[hi].y + nodeH / 2;
+        const x2 = rPos[ri].x, y2 = rPos[ri].y + nodeH / 2;
+        if (act) {
+          const [sx, sy, ex, ey] = mode === "forward" ? [x1,y1,x2,y2] : [x2,y2,x1,y1];
+          return <line key={`hr${idx}`} x1={sx} y1={sy} x2={ex} y2={ey} stroke={ec} strokeWidth={1.5} markerEnd={`url(#ga-${mode})`} opacity={.7}/>;
+        }
+        return <line key={`hr${idx}`} x1={x1} y1={y1} x2={x2} y2={y2} stroke="#D3D1C7" strokeWidth={.3}/>;
+      })}
+      {[
+        { pos: xPos, count: n, hl: hlX, tag: "x", defC: { bg: "#F1EFE8", border: "#B4B2A9", text: "#888780" } },
+        { pos: hPos, count: edges.nH, hl: hlH, tag: "h", defC: { bg: "#F1EFE8", border: "#B4B2A9", text: "#888780" } },
+        { pos: rPos, count: m, hl: hlR, tag: "r", defC: { bg: "#E1F5EE", border: "#5DCAA5", text: "#085041" } },
+      ].map(({ pos, hl, tag, defC }) =>
+        pos.map((p, i) => {
+          const on = hl.has(i);
+          let c = defC;
+          if (on && tag === "x") c = mode === "forward" ? BLUE : CORAL;
+          if (on && tag === "h") c = mode === "forward" ? { bg: BLUE.bg, border: "#85B7EB", text: BLUE.text } : { bg: CORAL.bg, border: "#F0997B", text: CORAL.text };
+          if (on && tag === "r") c = mode === "reverse" ? CORAL : TEAL;
+          return (
+            <g key={`${tag}${i}`}>
+              <rect x={p.x} y={p.y} width={nodeW} height={nodeH} rx={rx} fill={c.bg} stroke={c.border} strokeWidth={on ? 1.2 : .3}/>
+              {showLbl && <text x={p.x + nodeW / 2} y={p.y + nodeH / 2 + 1} textAnchor="middle" dominantBaseline="central" fontSize={fSz} fontWeight={on ? 700 : 500} fill={c.text} fontFamily="JetBrains Mono, monospace">{tag}<tspan fontSize={fSz * .8} baselineShift="sub">{i+1}</tspan></text>}
+            </g>
+          );
+        })
+      )}
+      <text x={colX[0] + nodeW / 2} y={svgH - 3} textAnchor="middle" fontSize={8} fontWeight={600} fill="#888780" fontFamily="JetBrains Mono, monospace">x · n={n}</text>
+      <text x={colX[1] + nodeW / 2} y={svgH - 3} textAnchor="middle" fontSize={8} fontWeight={500} fill="#B4B2A9" fontFamily="JetBrains Mono, monospace">hidden</text>
+      <text x={colX[2] + nodeW / 2} y={svgH - 3} textAnchor="middle" fontSize={8} fontWeight={600} fill="#888780" fontFamily="JetBrains Mono, monospace">r · m={m}</text>
+    </svg>
+  );
+}
+
+function JacobianMatrix({ mode, selectedIdx, n, m }) {
+  const maxD = 12;
+  const dn = Math.min(n, maxD), dm = Math.min(m, maxD);
+  const tN = n > maxD, tM = m > maxD;
+  const showFrac = dn <= 8;
+  const cellW = showFrac ? (dn <= 5 ? 48 : 40) : 26;
+
+  return (
+    <div style={{ overflowX: "auto" }}>
+      <table style={{ borderCollapse: "collapse", fontFamily: mono, margin: "0 auto" }}>
+        <thead>
+          <tr>
+            <th style={{ padding: "3px 4px", fontSize: 10, color: "#888780", fontWeight: 600, letterSpacing: "-.02em" }}>J</th>
+            {Array.from({ length: dn }, (_, j) => (
+              <th key={j} style={{
+                padding: "3px 2px", fontWeight: 700, fontSize: 9, letterSpacing: "-.03em",
+                color: mode === "forward" && j === selectedIdx ? BLUE.text : "#888780",
+                borderBottom: mode === "forward" && j === selectedIdx ? `2.5px solid ${BLUE.accent}` : "1px solid #E8E7E2"
+              }}>x<sub>{j+1}</sub></th>
+            ))}
+            {tN && <th style={{ padding: "3px 2px", fontSize: 9, color: "#B4B2A9", fontWeight: 500 }}>⋯</th>}
+          </tr>
+        </thead>
+        <tbody>
+          {Array.from({ length: dm }, (_, i) => (
+            <tr key={i}>
+              <td style={{
+                padding: "3px 4px", fontWeight: 700, fontSize: 9, textAlign: "right", letterSpacing: "-.03em",
+                color: mode === "reverse" && i === selectedIdx ? CORAL.text : "#888780",
+                borderRight: mode === "reverse" && i === selectedIdx ? `2.5px solid ${CORAL.accent}` : "1px solid #E8E7E2"
+              }}>r<sub>{i+1}</sub></td>
+              {Array.from({ length: dn }, (_, j) => {
+                let hl = (mode === "forward" && j === selectedIdx) || (mode === "reverse" && i === selectedIdx);
+                let c = hl ? (mode === "forward" ? BLUE : CORAL) : { bg: "transparent", border: "#E8E7E2", text: "#C4C3BE" };
+                return (
+                  <td key={j} style={{
+                    padding: showFrac ? "2px 1px" : "4px 2px",
+                    textAlign: "center", minWidth: cellW,
+                    background: hl ? c.bg : "transparent",
+                    border: `.5px solid ${hl ? c.border : "#E8E7E2"}`,
+                    color: hl ? c.text : c.text,
+                    fontWeight: hl ? 700 : 400,
+                    fontSize: showFrac ? 9 : 8,
+                    transition: "background .15s",
+                    letterSpacing: "-.04em"
+                  }}>
+                    {showFrac ? (
+                      <div style={{ lineHeight: 1.15 }}>
+                        <div>∂r<sub style={{ fontSize: "0.75em" }}>{i+1}</sub></div>
+                        <div style={{ height: 1, background: hl ? c.text : "#D3D1C7", margin: "1px 4px", opacity: hl ? .5 : .3 }}/>
+                        <div>∂x<sub style={{ fontSize: "0.75em" }}>{j+1}</sub></div>
+                      </div>
+                    ) : <span style={{ fontSize: 7 }}>{i+1},{j+1}</span>}
+                  </td>
+                );
+              })}
+              {tN && <td style={{ color: "#B4B2A9", textAlign: "center", fontSize: 9 }}>⋯</td>}
+            </tr>
+          ))}
+          {tM && <tr><td style={{ color: "#B4B2A9", fontSize: 9, textAlign: "right", padding: "3px 4px" }}>⋮</td>
+            {Array.from({ length: dn + (tN ? 1 : 0) }, (_, j) => <td key={j} style={{ color: "#B4B2A9", textAlign: "center", fontSize: 9 }}>⋱</td>)}
+          </tr>}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function DerivationBox({ mode, selectedIdx, n, m }) {
+  const isFwd = mode === "forward";
+  const c = isFwd ? BLUE : CORAL;
+  const idx = selectedIdx + 1;
+  const seedLen = isFwd ? n : m;
+  const seedVec = seedLen <= 8
+    ? "(" + Array.from({ length: seedLen }, (_, k) => k === selectedIdx ? "1" : "0").join(", ") + ")"
+    : (isFwd ? `e_${idx}` : `e_${idx}`);
+  const derivCount = isFwd ? m : n;
+  const derivs = Array.from({ length: Math.min(derivCount, 5) }, (_, k) => {
+    const ri = isFwd ? k + 1 : idx;
+    const xj = isFwd ? idx : k + 1;
+    return { ri, xj };
+  });
+  const resultLabel = isFwd ? `column ${idx}` : `row ${idx}`;
+  const totalLabel = isFwd
+    ? `n = ${n} → repeat ${n}× → ${n} columns → J (${m}×${n}) complete`
+    : `m = ${m} → repeat ${m}× → ${m} rows → J (${m}×${n}) complete`;
+
+  return (
+    <div style={{ background: c.bg, borderRadius: 10, padding: "14px 16px", color: c.text, lineHeight: 1.8, border: `1px solid ${c.border}22` }}>
+      <div style={{ fontFamily: heading, fontWeight: 700, marginBottom: 6, fontSize: 15, letterSpacing: "-.03em" }}>
+        {isFwd ? "Forward mode — forward seed" : "Reverse mode — reverse seed"}
+      </div>
+      <div style={{ fontSize: 13, fontFamily: body, color: "#4A4A47", marginBottom: 8 }}>
+        {isFwd ? (
+          <><span style={{ fontWeight: 700, color: c.text }}>forward seed</span> = a unit direction vector that says "perturb this input".{" "}
+          <code style={{ fontFamily: mono, fontSize: 12, fontWeight: 600, background: `${c.bg}`, padding: "1px 5px", borderRadius: 4 }}>ṫ = {seedVec}</code>
+          {" "}→ perturb only x<sub>{idx}</sub>, hold the rest fixed</>
+        ) : (
+          <><span style={{ fontWeight: 700, color: c.text }}>reverse seed</span> = a unit covector that says "track only this output".{" "}
+          <code style={{ fontFamily: mono, fontSize: 12, fontWeight: 600, background: `${c.bg}`, padding: "1px 5px", borderRadius: 4 }}>v̄ = {seedVec}</code>
+          {" "}→ track only r<sub>{idx}</sub>, backpropagate. This is exactly deep learning backprop.</>
+        )}
+      </div>
+      <div style={{
+        fontFamily: mono, fontSize: 13, fontWeight: 500,
+        background: "rgba(255,255,255,.6)", borderRadius: 8, padding: "8px 12px",
+        overflowX: "auto", whiteSpace: "nowrap", letterSpacing: "-.02em"
+      }}>
+        <span style={{ color: "#999", fontWeight: 400 }}>1 {isFwd ? "fwd" : "rev"} pass →{" "}</span>
+        {derivs.map((d, i) => (
+          <span key={i} style={{ marginRight: 10, fontWeight: 700 }}>
+            ∂r<sub>{d.ri}</sub>/∂x<sub>{d.xj}</sub>
+          </span>
+        ))}
+        {derivCount > 5 && <span style={{ color: "#999", fontWeight: 400 }}>⋯ ({derivCount} entries)</span>}
+        <span style={{
+          color: c.text, fontWeight: 800, marginLeft: 10,
+          background: `${c.border}18`, padding: "2px 8px", borderRadius: 4
+        }}>= {resultLabel}</span>
+      </div>
+      <div style={{ fontSize: 12, fontFamily: mono, color: "#777", marginTop: 6, fontWeight: 500 }}>
+        {totalLabel}
+      </div>
+    </div>
+  );
+}
+
+function AutodiffExplorer() {
+  const [n, setN] = useState(6);
+  const [m, setM] = useState(20);
+  const [mode, setMode] = useState("forward");
+  const [selectedIdx, setSelectedIdx] = useState(0);
+
+  const edges = useMemo(() => buildEdges(n, m), [n, m]);
+  const maxIdx = mode === "forward" ? n : m;
+  const safeIdx = Math.min(selectedIdx, maxIdx - 1);
+
+  const handleMode = useCallback((md) => { setMode(md); setSelectedIdx(0); }, []);
+  const handlePreset = useCallback((pn, pm) => { setN(pn); setM(pm); setSelectedIdx(0); }, []);
+
+  const selMax = mode === "forward" ? n : m;
+  const selLabel = mode === "forward" ? "x" : "r";
+  const selC = mode === "forward" ? BLUE : CORAL;
+  const showPills = selMax <= 15;
+
+  const presets = [
+    { label: "SLAM  n=6 m=20", n: 6, m: 20 },
+    { label: "∇ scalar  n=10 m=1", n: 10, m: 1 },
+    { label: "Rev wins  n=20 m=6", n: 20, m: 6 },
+    { label: "Square  n=10 m=10", n: 10, m: 10 },
+  ];
+
+  return (
+    <>
+      <div style={{ padding: "24px 20px", maxWidth: 860, margin: "0 auto", color: "#1a1a18" }}>
+
+        <h1 style={{ fontFamily: heading, fontSize: 26, fontWeight: 700, margin: "0 0 2px", letterSpacing: "-.04em", lineHeight: 1.1 }}>
+          Autodiff<span style={{ color: "#B4B2A9", fontWeight: 400 }}> : </span>
+          <span style={{ color: BLUE.text }}>forward</span>
+          <span style={{ color: "#B4B2A9", fontWeight: 400 }}> vs </span>
+          <span style={{ color: CORAL.text }}>reverse</span>
+        </h1>
+        <p style={{ fontFamily: body, fontSize: 13, color: "#888780", margin: "4px 0 20px", letterSpacing: "-.01em" }}>
+          Differentiation direction on a computation graph → which columns/rows of the Jacobian get filled
+        </p>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 14 }}>
+          {[
+            { label: "Input dim  n", val: n, set: setN, c: BLUE },
+            { label: "Output dim  m", val: m, set: setM, c: TEAL },
+          ].map(({ label, val, set, c }) => (
+            <div key={label} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <label style={{ fontFamily: mono, fontSize: 11, color: "#888780", minWidth: 90, fontWeight: 500, letterSpacing: "-.03em" }}>{label}</label>
+              <input type="range" min={1} max={30} step={1} value={val}
+                onChange={e => { set(+e.target.value); setSelectedIdx(0); }}
+                style={{ flex: 1 }}/>
+              <span style={{ fontFamily: mono, fontSize: 18, fontWeight: 800, minWidth: 28, textAlign: "right", color: c.text, letterSpacing: "-.05em" }}>{val}</span>
+            </div>
+          ))}
+        </div>
+
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 14 }}>
+          {presets.map((p, i) => (
+            <button key={i} onClick={() => handlePreset(p.n, p.m)} style={{
+              padding: "5px 12px", borderRadius: 6, border: "none", cursor: "pointer",
+              fontFamily: mono, fontSize: 11, fontWeight: 600, letterSpacing: "-.03em",
+              background: "#F1EFE8", color: "#5F5E5A",
+              boxShadow: "inset 0 0 0 .5px #D3D1C7", transition: "all .15s"
+            }}>{p.label}</button>
+          ))}
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 16 }}>
+          {[
+            { label: "Forward passes", val: n, win: n <= m },
+            { label: "Reverse passes", val: m, win: m <= n },
+            { label: "Jacobian size", val: `${m} × ${n}`, win: null },
+          ].map(({ label, val, win }) => (
+            <div key={label} style={{ background: "#FAFAF8", borderRadius: 10, padding: "10px 12px", border: ".5px solid #E8E7E2" }}>
+              <div style={{ fontFamily: mono, fontSize: 10, color: "#888780", fontWeight: 500, letterSpacing: "-.02em" }}>{label}</div>
+              <div style={{
+                fontFamily: mono, fontSize: win === null ? 18 : 24, fontWeight: 800,
+                color: win === null ? "#2C2C2A" : win ? "#0F6E56" : "#A32D2D",
+                letterSpacing: "-.05em", lineHeight: 1.2
+              }}>{val}</div>
+            </div>
+          ))}
+        </div>
+
+        <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+          {["forward", "reverse"].map(md => {
+            const c2 = md === "forward" ? BLUE : CORAL;
+            const on = mode === md;
+            return (
+              <button key={md} onClick={() => handleMode(md)} style={{
+                padding: "8px 22px", borderRadius: 8, border: "none", cursor: "pointer",
+                fontFamily: heading, fontSize: 14, fontWeight: 700, letterSpacing: "-.03em",
+                transition: "all .2s",
+                background: on ? c2.bg : "#F1EFE8", color: on ? c2.text : "#888780",
+                boxShadow: on ? `inset 0 0 0 2px ${c2.border}` : "inset 0 0 0 .5px #D3D1C7"
+              }}>{md === "forward" ? "Forward mode" : "Reverse mode"}</button>
+            );
+          })}
+        </div>
+
+        {showPills ? (
+          <div style={{ display: "flex", gap: 4, marginBottom: 14, flexWrap: "wrap" }}>
+            {Array.from({ length: selMax }, (_, i) => (
+              <button key={i} onClick={() => setSelectedIdx(i)} style={{
+                padding: "4px 10px", borderRadius: 5, border: "none", cursor: "pointer",
+                fontFamily: mono, fontSize: 11, fontWeight: i === safeIdx ? 800 : 500,
+                letterSpacing: "-.03em",
+                background: i === safeIdx ? selC.bg : "transparent",
+                color: i === safeIdx ? selC.text : "#999",
+                boxShadow: i === safeIdx ? `inset 0 0 0 1.5px ${selC.border}` : "inset 0 0 0 .5px #D3D1C7",
+                transition: "all .12s"
+              }}>{selLabel}<sub>{i+1}</sub></button>
+            ))}
+          </div>
+        ) : (
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 14 }}>
+            <label style={{ fontFamily: mono, fontSize: 12, color: "#888780", fontWeight: 600 }}>seed {selLabel}</label>
+            <input type="range" min={0} max={selMax - 1} step={1} value={safeIdx} onChange={e => setSelectedIdx(+e.target.value)} style={{ flex: 1, maxWidth: 260 }}/>
+            <span style={{ fontFamily: mono, fontSize: 16, fontWeight: 800, color: selC.text, minWidth: 36, letterSpacing: "-.04em" }}>{selLabel}<sub>{safeIdx+1}</sub></span>
+          </div>
+        )}
+
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1fr)", gap: 14, marginBottom: 16, alignItems: "start" }}>
+          <div>
+            <div style={{ fontFamily: mono, fontSize: 10, color: "#888780", fontWeight: 700, textTransform: "uppercase", letterSpacing: ".06em", marginBottom: 4 }}>Computation graph</div>
+            <div style={{ background: "#FAFAF8", borderRadius: 12, padding: "6px 2px", border: ".5px solid #E8E7E2" }}>
+              <CompGraph mode={mode} selectedIdx={safeIdx} n={n} m={m} edges={edges}/>
+            </div>
+            <div style={{ fontFamily: body, fontSize: 11, color: "#888780", marginTop: 4, textAlign: "center", fontWeight: 500 }}>
+              {mode === "forward"
+                ? <><span style={{ color: BLUE.accent, fontWeight: 700 }}>→</span> forward seed propagates forward</>
+                : <><span style={{ color: CORAL.accent, fontWeight: 700 }}>←</span> reverse seed backpropagates</>}
+            </div>
+          </div>
+          <div>
+            <div style={{ fontFamily: mono, fontSize: 10, color: "#888780", fontWeight: 700, textTransform: "uppercase", letterSpacing: ".06em", marginBottom: 4 }}>
+              Jacobian <span style={{ fontWeight: 500, color: "#B4B2A9" }}>({m}×{n})</span>
+            </div>
+            <div style={{ background: "#FAFAF8", borderRadius: 12, padding: "8px 4px", border: ".5px solid #E8E7E2" }}>
+              <JacobianMatrix mode={mode} selectedIdx={safeIdx} n={n} m={m}/>
+            </div>
+            <div style={{ fontFamily: body, fontSize: 11, color: "#888780", marginTop: 4, textAlign: "center", fontWeight: 500 }}>
+              {mode === "forward"
+                ? <>highlight = <span style={{ fontFamily: mono, fontWeight: 700, color: BLUE.text }}>column {safeIdx+1}</span></>
+                : <>highlight = <span style={{ fontFamily: mono, fontWeight: 700, color: CORAL.text }}>row {safeIdx+1}</span></>}
+            </div>
+          </div>
+        </div>
+
+        <DerivationBox mode={mode} selectedIdx={safeIdx} n={n} m={m}/>
+
+        <div style={{
+          marginTop: 12, padding: "10px 14px", background: TEAL.bg, borderRadius: 10,
+          fontFamily: body, fontSize: 12, color: TEAL.text, lineHeight: 1.7,
+          border: `1px solid ${TEAL.border}22`
+        }}>
+          <span style={{ fontFamily: heading, fontWeight: 700, fontSize: 13 }}>Rule of thumb</span>
+          <br/>
+          <span style={{ fontFamily: mono, fontWeight: 700, fontSize: 11 }}>SLAM (Gauss-Newton)</span>
+          <span style={{ margin: "0 4px", color: "#5DCAA5" }}>—</span>
+          f: R⁶→Rᵐ, need to solve J<sup>T</sup>J → <span style={{ fontFamily: mono, fontWeight: 700 }}>J required</span> → forward 6 passes wins
+          <br/>
+          <span style={{ fontFamily: mono, fontWeight: 700, fontSize: 11 }}>Deep learning</span>
+          <span style={{ margin: "0 4px", color: "#5DCAA5" }}>—</span>
+          scalar loss L → <span style={{ fontFamily: mono, fontWeight: 700 }}>only ∇L needed</span> → <code style={{ fontFamily: mono, fontWeight: 700, fontSize: 11 }}>jax.grad</code> = 1 reverse pass
+        </div>
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 12 }}>
+          <div style={{ background: BLUE.bg, borderRadius: 10, padding: "12px 14px", border: `1px solid ${BLUE.border}22` }}>
+            <div style={{ fontFamily: heading, fontWeight: 700, fontSize: 12, color: BLUE.text, marginBottom: 8, letterSpacing: "-.02em" }}>
+              SLAM — Jacobian via <code style={{ fontFamily: mono, fontSize: 11 }}>jax.jacfwd</code>
+            </div>
+            <pre style={{
+              fontFamily: mono, fontSize: 10.5, lineHeight: 1.6, margin: 0,
+              color: "#1a1a18", background: "rgba(255,255,255,.65)", borderRadius: 6,
+              padding: "10px 12px", overflowX: "auto", whiteSpace: "pre",
+              border: `.5px solid ${BLUE.border}33`
+            }}>{`import jax
+import jax.numpy as jnp
+
+def residuals(x, points, normals):
+    """f: R⁶ → Rᵐ  (point-to-plane)"""
+    R, t = se3_exp(x)          # x ∈ R⁶ → SE(3)
+    err = ((R @ points + t - points)
+           * normals).sum(axis=1)
+    return err                  # shape (m,)
+
+# ── Jacobian: forward mode (6 passes) ──
+J = jax.jacfwd(residuals)(x, pts, nrm)
+# J.shape = (m, 6)
+
+# ── Gauss-Newton update ──
+dx = jnp.linalg.solve(J.T @ J, -J.T @ r)`}</pre>
+          </div>
+          <div style={{ background: CORAL.bg, borderRadius: 10, padding: "12px 14px", border: `1px solid ${CORAL.border}22` }}>
+            <div style={{ fontFamily: heading, fontWeight: 700, fontSize: 12, color: CORAL.text, marginBottom: 8, letterSpacing: "-.02em" }}>
+              Deep Learning — gradient via <code style={{ fontFamily: mono, fontSize: 11 }}>jax.grad</code>
+            </div>
+            <pre style={{
+              fontFamily: mono, fontSize: 10.5, lineHeight: 1.6, margin: 0,
+              color: "#1a1a18", background: "rgba(255,255,255,.65)", borderRadius: 6,
+              padding: "10px 12px", overflowX: "auto", whiteSpace: "pre",
+              border: `.5px solid ${CORAL.border}33`
+            }}>{`import jax
+import jax.numpy as jnp
+
+def loss(params, batch):
+    """L: Rⁿ → R  (scalar)"""
+    pred = model(params, batch)
+    return jnp.mean((pred - batch.y)**2)
+
+# ── Gradient: reverse mode (1 pass) ──
+grads = jax.grad(loss)(params, batch)
+# grads has same tree structure as params
+
+# ── SGD update ──
+params = jax.tree.map(
+    lambda p, g: p - lr * g,
+    params, grads)`}</pre>
+          </div>
+        </div>
+
+        <div style={{
+          marginTop: 8, fontFamily: mono, fontSize: 10, color: "#888780", fontWeight: 600,
+          textTransform: "uppercase", letterSpacing: ".06em"
+        }}>
+          Under the hood — numpy pseudocode
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginTop: 4 }}>
+          <div style={{ background: BLUE.bg, borderRadius: 10, padding: "12px 14px", border: `1px solid ${BLUE.border}22` }}>
+            <div style={{ fontFamily: heading, fontWeight: 700, fontSize: 12, color: BLUE.text, marginBottom: 8, letterSpacing: "-.02em" }}>
+              Forward mode internals — n passes
+            </div>
+            <pre style={{
+              fontFamily: mono, fontSize: 10, lineHeight: 1.55, margin: 0,
+              color: "#1a1a18", background: "rgba(255,255,255,.65)", borderRadius: 6,
+              padding: "10px 12px", overflowX: "auto", whiteSpace: "pre",
+              border: `.5px solid ${BLUE.border}33`
+            }}>{`# f: R⁶ → Rᵐ   →  J (m×6)
+# forward mode: one seed → one column
+# n=6 seeds → 6 passes → full J
+
+J = np.zeros((m, n))         # (m, 6)
+
+for j in range(n):           # ← n=6 passes
+    # seed: "perturb only x_j"
+    ẋ = np.zeros(n)
+    ẋ[j] = 1.0               # e_j
+
+    # ── propagate forward ──
+    # push chain rule through each op
+    ḣ = W @ ẋ                # hidden tangent
+    ṙ = V @ ḣ                # output tangent
+
+    J[:, j] = ṙ              # fill column j
+
+# 6 loops → J complete → GN solve
+dx = np.linalg.solve(J.T @ J, -J.T @ r)`}</pre>
+          </div>
+          <div style={{ background: CORAL.bg, borderRadius: 10, padding: "12px 14px", border: `1px solid ${CORAL.border}22` }}>
+            <div style={{ fontFamily: heading, fontWeight: 700, fontSize: 12, color: CORAL.text, marginBottom: 8, letterSpacing: "-.02em" }}>
+              Reverse mode internals — single pass
+            </div>
+            <pre style={{
+              fontFamily: mono, fontSize: 10, lineHeight: 1.55, margin: 0,
+              color: "#1a1a18", background: "rgba(255,255,255,.65)", borderRadius: 6,
+              padding: "10px 12px", overflowX: "auto", whiteSpace: "pre",
+              border: `.5px solid ${CORAL.border}33`
+            }}>{`# L: Rⁿ → R  (scalar loss)
+# reverse mode: full ∇L in a single pass
+
+# ── Step 1: forward (store intermediates) ──
+h = W @ x                    # save activations
+r = V @ h
+L = np.sum(r ** 2)           # scalar
+
+# ── Step 2: backward (1 pass) ──
+# seed: dL/dL = 1
+r̄ = 2 * r                    # dL/dr
+h̄ = V.T @ r̄                  # dL/dh
+x̄ = W.T @ h̄                  # dL/dx  ← ∇L !
+
+# No loop. One backward pass, done.
+# x̄.shape = (n,) = gradient`}</pre>
+          </div>
+        </div>
+
+        <div style={{
+          marginTop: 14, padding: "14px 16px", background: "#FAFAF8", borderRadius: 10,
+          border: ".5px solid #E8E7E2"
+        }}>
+          <div style={{ fontFamily: heading, fontWeight: 700, fontSize: 13, color: "#2C2C2A", marginBottom: 10, letterSpacing: "-.02em" }}>
+            Libraries in practice — which mode where
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <div>
+              <div style={{
+                fontFamily: mono, fontSize: 10, fontWeight: 700, color: BLUE.text,
+                textTransform: "uppercase", letterSpacing: ".05em", marginBottom: 6,
+                padding: "3px 8px", background: BLUE.bg, borderRadius: 4, display: "inline-block"
+              }}>Forward mode</div>
+              {[
+                { name: "Ceres Solver", desc: "Jet<T,N> dual number, N fixed at compile time, no tape", lang: "C++" },
+                { name: "GTSAM", desc: "Numerical/analytic derivatives, factor graph structure", lang: "C++" },
+                { name: "JAX jacfwd", desc: "jax.jacfwd() — forward-mode AD, JVP-based", lang: "Python" },
+              ].map((lib, i) => (
+                <div key={i} style={{
+                  padding: "8px 10px", marginBottom: 4, borderRadius: 6,
+                  background: "white", border: `.5px solid ${BLUE.border}18`
+                }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+                    <span style={{ fontFamily: mono, fontSize: 12, fontWeight: 700, color: BLUE.text }}>{lib.name}</span>
+                    <span style={{ fontFamily: mono, fontSize: 9, fontWeight: 500, color: "#B4B2A9" }}>{lib.lang}</span>
+                  </div>
+                  <div style={{ fontFamily: body, fontSize: 10.5, color: "#5F5E5A", marginTop: 2, lineHeight: 1.4 }}>{lib.desc}</div>
+                </div>
+              ))}
+              <div style={{ fontFamily: body, fontSize: 10.5, color: "#888780", marginTop: 4, lineHeight: 1.5, padding: "0 2px" }}>
+                Common: low-dim parameters (6–15), no tape needed, lightweight memory
+              </div>
+            </div>
+            <div>
+              <div style={{
+                fontFamily: mono, fontSize: 10, fontWeight: 700, color: CORAL.text,
+                textTransform: "uppercase", letterSpacing: ".05em", marginBottom: 6,
+                padding: "3px 8px", background: CORAL.bg, borderRadius: 4, display: "inline-block"
+              }}>Reverse mode</div>
+              {[
+                { name: "PyTorch autograd", desc: "Dynamic tape (define-by-run), .backward() backprop", lang: "Python" },
+                { name: "JAX grad", desc: "jax.grad() — functional transform, VJP-based", lang: "Python" },
+                { name: "TF GradientTape", desc: "tf.GradientTape() context records ops, then backprop", lang: "Python" },
+              ].map((lib, i) => (
+                <div key={i} style={{
+                  padding: "8px 10px", marginBottom: 4, borderRadius: 6,
+                  background: "white", border: `.5px solid ${CORAL.border}18`
+                }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+                    <span style={{ fontFamily: mono, fontSize: 12, fontWeight: 700, color: CORAL.text }}>{lib.name}</span>
+                    <span style={{ fontFamily: mono, fontSize: 9, fontWeight: 500, color: "#B4B2A9" }}>{lib.lang}</span>
+                  </div>
+                  <div style={{ fontFamily: body, fontSize: 10.5, color: "#5F5E5A", marginTop: 2, lineHeight: 1.4 }}>{lib.desc}</div>
+                </div>
+              ))}
+              <div style={{ fontFamily: body, fontSize: 10.5, color: "#888780", marginTop: 4, lineHeight: 1.5, padding: "0 2px" }}>
+                Common: millions–billions of parameters, scalar loss, must store intermediates
+              </div>
+            </div>
+          </div>
+          <div style={{
+            marginTop: 10, padding: "8px 12px", background: "#F1EFE8", borderRadius: 6,
+            fontFamily: body, fontSize: 11, color: "#5F5E5A", lineHeight: 1.6
+          }}>
+            <span style={{ fontFamily: mono, fontWeight: 700, fontSize: 11 }}>JAX</span> was designed from day one around explicit mode selection:
+            <code style={{ fontFamily: mono, fontSize: 10, fontWeight: 600, margin: "0 3px" }}>jacfwd</code>(forward, JVP) vs
+            <code style={{ fontFamily: mono, fontSize: 10, fontWeight: 600, margin: "0 3px" }}>jacrev</code>/<code style={{ fontFamily: mono, fontSize: 10, fontWeight: 600 }}>grad</code>(reverse, VJP).
+            PyTorch also offers <code style={{ fontFamily: mono, fontSize: 10, fontWeight: 600 }}>torch.func.jacfwd</code>/<code style={{ fontFamily: mono, fontSize: 10, fontWeight: 600 }}>jacrev</code> (via functorch).
+          </div>
+        </div>
+      </div>
+    </>
+  );
+}
+
+const root = ReactDOM.createRoot(document.getElementById("root"));
+root.render(<AutodiffExplorer />);
+</script>
+</body>
+</html>
